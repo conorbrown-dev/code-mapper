@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Corner Shop</title>
+</head>
+<body>
+  <header class="top-bar">
+    <h1>Corner Shop</h1>
+  </header>
+
+  <section id="products">
+    <h2>Products</h2>
+    <ul class="product-list">
+      {% for id, name, price in products %}
+        <li>{{ name }} costs {{ price }}</li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <form id="add-form" method="post" action="{{ url_for('create_product') }}">
+    <h2>Add a product</h2>
+    <input name="name" placeholder="Name">
+    <input name="price" placeholder="Price">
+    <button type="submit" onclick="return checkPrice()">Add</button>
+  </form>
+
+  <script src="{{ url_for('static', filename='shop.js') }}"></script>
+</body>
+</html>
