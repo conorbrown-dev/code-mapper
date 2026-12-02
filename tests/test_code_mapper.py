@@ -365,3 +365,101 @@ class React(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DotNet(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cm = CodeMap(os.path.join(FIXTURES, "dotnet-app"), config={})
+        cls.g = cls.cm.graph()
+        def short(i):
+            return i.split(":")[-1].split("/")[-1]
+        cls.edges = {(short(e["from"]), e["kind"], short(e["to"])) for e in cls.g["edges"]}
+
+    def test_frameworks(self):
+        for fw in ("ASP.NET Core", "ASP.NET Core MVC", "Razor Pages", "Blazor", "Entity Framework Core"):
+            self.assertIn(fw, self.g["frameworks"])
+        self.assertIn("C#", self.g["languages"])
+
+    def test_routes(self):
+        routes = {(r["route"], tuple(r["methods"])) for r in self.g["routes"]}
+        for want in [("/api/thrusters/{id:int}", ("DELETE",)),        # attribute routes on a controller
+                     ("/", ("GET",)), ("/Reports/Details/{id?}", ("GET",)),   # {controller}/{action}/{id?}
+                     ("/Reports/Create", ("POST",)),
+                     ("/api/reports/{id}/archive", ("POST",)),          # MapGroup + method group
+                     ("/health", ("GET",)), ("/api/stats", ("GET",)),   # minimal API lambdas
+                     ("/Thrusters", ("POST",)),                         # Razor Pages handler
+                     ("/dashboard", ("GET",))]:                         # Blazor @page
+            self.assertIn(want, routes)
+
+    def test_routes_ignore_case(self):
+        import re
+
+        def matches(path):
+            return any(re.match(r["regex"], path) for r in self.g["routes"])
+        self.assertTrue(all(r["regex"].startswith("(?i)") for r in self.g["routes"] if not r.get("client")))
+        self.assertTrue(matches("/reports/details/7"))
+        self.assertTrue(matches("/THRUSTERS"))
+
+    def test_views_and_handlers(self):
+        for want in [("ReportsController.Details", "renders", "Details.cshtml#frame"),
+                     ("Index.cshtml#reports", "includes", "_ReportRow.cshtml#frame"),
+                     ("Create.cshtml#frame", "extends", "_Layout.cshtml#frame"),
+                     ("Create.cshtml#h1", "submits to", "ReportsController.Create"),
+                     ("_ReportRow.cshtml#tr", "links to", "ReportsController.Details"),
+                     ("Index.cshtml#h1", "submits to", "IndexModel.OnPostDeleteAsync"),
+                     ("HomeController.Index", "redirects to", "ReportsController.Index")]:
+            self.assertIn(want, self.edges)
+
+    def test_calls_tables_and_services(self):
+        for want in [("ReportsController.Index", "calls", "ReportService.AllAsync"),   # through IReportService
+                     ("ReportService.AddAsync", "calls", "ReportService.Normalize"),
+                     ("<program>", "calls", "ReportEndpoints.MapReportEndpoints"),    # extension method
+                     ("stats@22", "calls", "ReportService.CountAsync"),
+                     ("ReportService.AddAsync", "writes", "reports"),
+                     ("IndexModel.OnPostDeleteAsync", "reads & writes", "thrusters"),  # ToTable("thrusters")
+                     ("ReportEndpoints.Archive", "writes", "reports"),                # Dapper SQL
+                     ("ThrustersApiController.Delete", "calls out to", "web")]:
+            self.assertIn(want, self.edges)
+
+    def test_blazor(self):
+        page = self.g["pages"]["screen:/dashboard"]
+        names = {p.split("/")[-1] for p in page["pieces"]}
+        self.assertTrue({"Dashboard.razor", "MainLayout.razor", "NavMenu.razor", "ReportCard.razor"} <= names)
+        self.assertIn(("Dashboard.razor", "calls", "ReportService.AllAsync"), self.edges)
+        self.assertIn(("NavMenu.razor", "links to", "Dashboard.razor"), self.edges)
+
+    def test_settings_stay_hidden(self):
+        files = set(self.cm.files.files)
+        self.assertNotIn("appsettings.json", files)
+        self.assertNotIn("Properties/launchSettings.json", files)
+        self.assertFalse(any(f.startswith("bin/") for f in files))
+        self.assertFalse(any("Migrations/" in (n.get("file") or "") for n in self.g["nodes"]))
+        self.assertNotIn("do-not-show", json.dumps(self.g))
+        env = next(n for n in self.g["nodes"] if n["id"] == "ext:env")
+        self.assertIn("ConnectionStrings:Default", env["code"])
+        status, _ctype, _body, _h = self.cm.handle("/__codemap/api/file", "path=appsettings.json")
+        self.assertEqual(status, 404)
+
+    def test_generic_methods_and_pragmas(self):
+        from code_mapper.lang_csharp import CSharpAnalyzer, CsFile
+        src = ("namespace A;\npublic class Http {\n  public async Task<T> GetJson<T>(string u) { return default; }\n"
+               "#pragma warning disable CS8618\n  private Http() {}\n}\n")
+
+        class B:  # just enough of a Builder for reading members
+            config, nodes = {}, {}
+        an = CSharpAnalyzer.__new__(CSharpAnalyzer)
+        CSharpAnalyzer.__init__(an, B())
+        cs = CsFile("a.cs", src)
+        an.find_types(cs)
+        names = []
+        an.add_method = lambda cs, t, name, *a, **k: names.append(name)
+        an.collect_members(cs)
+        self.assertEqual(names, ["GetJson"])
+
+    def test_https_dev_certificate_only_for_localhost(self):
+        import ssl
+        from urllib.parse import urlsplit
+        from code_mapper.server import _tls
+        self.assertEqual(_tls(urlsplit("https://localhost:7001")).verify_mode, ssl.CERT_NONE)
+        self.assertEqual(_tls(urlsplit("https://example.com")).verify_mode, ssl.CERT_REQUIRED)

@@ -1,0 +1,15 @@
+@model List<Report>
+@{
+    ViewData["Title"] = "Reports";
+}
+<h1>Reports</h1>
+<p><a asp-action="Create">New report</a></p>
+<table class="reports">
+    <thead><tr><th>Title</th><th>Peak thrust</th></tr></thead>
+    <tbody>
+    @foreach (var r in Model)
+    {
+        <partial name="_ReportRow" model="r" />
+    }
+    </tbody>
+</table>

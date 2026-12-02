@@ -42,12 +42,12 @@
   ];
   // Name the framework in the routes column once we know it.
   function routeBlurb(fw) {
-    const web = (fw || []).filter(f => /flask|fastapi|django|express|next/i.test(f));
+    const web = (fw || []).filter(f => /flask|fastapi|django|express|next|^asp\.net core$/i.test(f));
     return web.length ? web.join(' and ') + ' functions, one per web address' : LAYERS[2].blurb;
   }
   const LAYER_INDEX = Object.fromEntries(LAYERS.map((l, i) => [l.id, i]));
   const TAG = { page: 'Page', browser: 'Browser', route: 'Route', logic: 'Logic', data: 'Data', storage: 'Storage' };
-  const KIND_TAG = { table: 'Table', external: 'Outside', module: 'Settings', jsfile: 'JS file', macro: 'Macro', script: 'Script', class: 'Class', component: 'Component' };
+  const KIND_TAG = { table: 'Table', external: 'Outside', module: 'Settings', jsfile: 'JS file', macro: 'Macro', script: 'Script', class: 'Class', component: 'Component', startup: 'Startup' };
 
   const CARD_W = 440, COL_GAP = 150, ROW_GAP = 26, TOP = 96, PREVIEW_LINES = 14;
 
@@ -342,7 +342,7 @@
     let path;
     try { path = w.location.pathname; } catch (e) { return ''; }
     if (ROOT && path.startsWith(ROOT)) path = path.slice(ROOT.length) || '/';
-    const hits = new Set(g.routes.filter(r => { try { return new RegExp(r.regex).test(path); } catch (e) { return false; } }).map(r => r.id));
+    const hits = new Set(g.routes.filter(r => { try { return (r.regex.startsWith('(?i)') ? new RegExp(r.regex.slice(4), 'i') : new RegExp(r.regex)).test(path); } catch (e) { return false; } }).map(r => r.id));
     const pages = Object.entries(g.pages);
     let cands = pages.filter(([, p]) => p.routes.some(r => hits.has(r)));
     const byRoute = cands.length > 0;

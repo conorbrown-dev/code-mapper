@@ -27,9 +27,11 @@ From the root of the app's repo:
 code-mapper --app 5000
 ```
 
-Start your app as usual (here on port 5000), then open **http://127.0.0.1:7700** instead of the app's own address. Everything goes through to your app untouched, and each page comes back with a **Dev mode** button in the bottom-right corner (or press the <kbd>`</kbd> key). This works for Flask, FastAPI, Django, Express, Next.js or anything else that serves web pages, with no change to the app.
+Start your app as usual (here on port 5000), then open **http://127.0.0.1:7700** instead of the app's own address. Everything goes through to your app untouched, and each page comes back with a **Dev mode** button in the bottom-right corner (or press the <kbd>`</kbd> key). This works for Flask, FastAPI, Django, Express, Next.js, ASP.NET Core or anything else that serves web pages, with no change to the app.
 
 For a React app, point it at the dev server, such as `code-mapper --app 5173` for Vite or `code-mapper --app 3000` for Next.js. Live reload keeps working through Code Mapper.
+
+For an ASP.NET Core app, point it at the app's https address, such as `code-mapper --app https://localhost:7001` (the address `dotnet run` prints). Using the https one matters, because apps that redirect http to https would otherwise send the browser past Code Mapper. The development certificate is accepted for `localhost` only.
 
 **2. Just the code, no app**
 
@@ -91,7 +93,8 @@ A page can open the pane from its own code with `CodeMapper.toggle()`, and can p
 | Python | functions, classes and the calls between them; Flask, FastAPI and Django routes; SQLAlchemy, SQLModel and Django models |
 | JavaScript and TypeScript | functions, classes, imports, `fetch` and `axios` calls; Express and Next.js API routes; Prisma |
 | React | components and which components each one draws; screens from React Router (`<Route>` tags, `createBrowserRouter` and `useRoutes`, nested layouts included) and Next.js page files (`app/**/page.tsx`, `pages/*.tsx`, with their layouts); `<Link>`, `navigate()` and `router.push()` between screens |
-| HTML templates | Jinja, Django, Nunjucks, EJS, Handlebars and plain HTML, split into pieces (header, forms, tables, cards...) with links, forms and scripts traced to the code they reach |
+| C# and .NET | classes, methods and the calls between them, including through interfaces registered for dependency injection; ASP.NET Core controllers (attribute routes and `{controller}/{action}/{id?}`), minimal APIs (`MapGet`, `MapGroup`), Razor Pages with their `OnGet`/`OnPost` handlers, MVC views, layouts and partials, and tag helpers like `asp-action`; Blazor components and their `@page` screens; Entity Framework Core `DbSet`s as tables, and SQL in Dapper or ADO.NET calls |
+| HTML templates | Jinja, Django, Nunjucks, EJS, Handlebars, Razor (`.cshtml`) and plain HTML, split into pieces (header, forms, tables, cards...) with links, forms and scripts traced to the code they reach |
 | SQL | tables and columns from `CREATE TABLE` and `ALTER TABLE ... ADD COLUMN`, in `.sql` files or inside code; foreign keys; which functions read or write each table |
 | Outside services | databases, email, web APIs, cloud storage, Stripe, OpenAI, Claude and more, found from imports |
 
@@ -103,7 +106,7 @@ It reads the code rather than running it. So anything decided only while the app
 
 ## What it never shows
 
-Only the repo's own source files are listed or served. It skips anything in `.gitignore`, `node_modules`, virtual environments, build folders and dot-folders, and any file that looks private: `.env` files, keys and certificates (`.pem`, `.key`, `id_rsa`), files named like `secret` or `credentials`, databases (`.db`, `.sqlite`) and logs. For environment variables it shows only their names, never their values. It never connects to your database: tables come from the code that creates them.
+Only the repo's own source files are listed or served. It skips anything in `.gitignore`, `node_modules`, virtual environments, build folders and dot-folders, and any file that looks private: `.env` files, keys and certificates (`.pem`, `.key`, `id_rsa`), files named like `secret` or `credentials`, .NET settings files (`appsettings*.json`, `launchSettings.json`, `web.config`, publish profiles), databases (`.db`, `.sqlite`) and logs. For environment variables it shows only their names, never their values. It never connects to your database: tables come from the code that creates them.
 
 By default it listens only on `127.0.0.1`, so only your own computer can open it.
 
@@ -128,7 +131,7 @@ Put a `code-mapper.json` at the repo root:
 
 ## How it works
 
-`code_mapper/files.py` decides which files can be seen. The readers (`lang_python.py`, `lang_js.py`, `lang_templates.py`, `lang_sql.py`) each add boxes, plus notes such as "this form submits to /products". `graph.py` turns those notes into arrows once every file has been read, and reads the repo again when a file changes. `server.py` serves the viewer (`web/code-mapper.js` and `.css`, plain JavaScript with no build step) and, with `--app`, passes everything else on to your app, adding the viewer to each HTML page. Syntax highlighting is [highlight.js](https://highlightjs.org/), loaded from a CDN when the pane opens.
+`code_mapper/files.py` decides which files can be seen. The readers (`lang_python.py`, `lang_js.py`, `lang_csharp.py`, `lang_templates.py`, `lang_sql.py`) each add boxes, plus notes such as "this form submits to /products". `graph.py` turns those notes into arrows once every file has been read, and reads the repo again when a file changes. `server.py` serves the viewer (`web/code-mapper.js` and `.css`, plain JavaScript with no build step) and, with `--app`, passes everything else on to your app, adding the viewer to each HTML page. Syntax highlighting is [highlight.js](https://highlightjs.org/), loaded from a CDN when the pane opens.
 
 Tests: `python -m unittest discover tests`
 

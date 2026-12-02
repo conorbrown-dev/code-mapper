@@ -21,7 +21,8 @@ from html.parser import HTMLParser
 
 from .model import humanize
 
-TEMPLATE_EXT = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".njk", ".hbs", ".handlebars", ".ejs")
+TEMPLATE_EXT = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".njk", ".hbs", ".handlebars", ".ejs", ".cshtml")
+RAZOR_EXPR = re.compile(r"@\((?:[^()]|\([^()]*\))*\)|@[A-Za-z_][\w.]*(?:\[[^\]]*\])?")
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "param", "keygen"}
 INLINE = {"a", "span", "strong", "em", "b", "i", "u", "img", "input", "label", "small", "code", "br", "svg", "path",
           "option", "abbr", "time", "sup", "sub", "mark", "kbd", "s", "q", "cite", "use", "circle", "rect", "g", "line", "polyline"}
@@ -123,6 +124,36 @@ def _static_id(el):
     return v if re.match(r"^[A-Za-z_][\w-]*$", v) else None
 
 
+def razor_blank(text):
+    """Razor's C# (directives, @{ } and @code { } blocks, @( ) expressions) as
+    spaces, so generics like List<Report> aren't read as HTML tags. Offsets and
+    line numbers stay the same."""
+    out = list(text)
+
+    def blank(a, b):
+        for k in range(a, min(b, len(out))):
+            if out[k] != "\n":
+                out[k] = " "
+
+    for m in re.finditer(r"^[ \t]*@(?:model|inject|using|inherits|implements|typeparam|attribute|layout|namespace|page|"
+                         r"addTagHelper|removeTagHelper|preservewhitespace|rendermode)\b.*$", text, re.M):
+        blank(m.start(), m.end())
+    for m in re.finditer(r"@(?:code|functions)?\s*\{|@\(", text):
+        open_ch = text[m.end() - 1]
+        close_ch = "}" if open_ch == "{" else ")"
+        depth, j = 0, m.end() - 1
+        while j < len(text):
+            if text[j] == open_ch:
+                depth += 1
+            elif text[j] == close_ch:
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        blank(m.start(), j + 1)
+    return "".join(out)
+
+
 class Page:
     def __init__(self, rel, text):
         self.rel = rel
@@ -130,7 +161,7 @@ class Page:
         self.lines = text.split("\n")
         self.tree = Tree()
         try:
-            self.tree.feed(text)
+            self.tree.feed(razor_blank(text) if rel.endswith((".cshtml", ".razor")) else text)
             self.tree.close()
         except Exception:                     # broken markup: keep what parsed
             pass
@@ -139,7 +170,10 @@ class Page:
         self.title = self._title()
 
     def _title(self):
-        t = " ".join(JINJA_RE.sub("", self.tree.title).split())
+        m = re.search(r"ViewData\[\s*\"Title\"\s*\]\s*=\s*\"([^\"]+)\"", self.text)
+        if m:
+            return m.group(1)[:60]
+        t = " ".join(RAZOR_EXPR.sub("", JINJA_RE.sub("", self.tree.title)).strip(" -|").split())
         if not t:
             m = re.search(r"\{%-?\s*block\s+title\s*-?%\}(.*?)\{%-?\s*endblock", self.text, re.S)
             if m:
@@ -181,6 +215,8 @@ class Page:
         if not name:
             cls = _static_classes(el)
             name = humanize(cls[0]) if cls else None
+        if name and self.rel.endswith(".cshtml"):
+            name = RAZOR_EXPR.sub("", name).strip(" -:|")
         word = TAG_WORDS.get(el.tag)
         if el.tag in ("header", "footer") and el.parent is not None and el.parent.tag in ("body", "#root", "html"):
             return "Header bar" if el.tag == "header" else "Footer"
@@ -274,6 +310,8 @@ def run(builder):
     for rel in sorted(builder.files.files):
         if not rel.lower().endswith(TEMPLATE_EXT) or any(rel.startswith(s.rstrip("/") + "/") for s in skip):
             continue
+        if rel.rsplit("/", 1)[-1] in ("_ViewStart.cshtml", "_ViewImports.cshtml"):
+            continue                                   # settings for other views, nothing on screen
         parts = rel.split("/")
         if any(p in ("node_modules", "docs", "coverage", "htmlcov", "site") for p in parts[:-1]):
             continue
@@ -316,6 +354,8 @@ def add_page(b, page):
     for pc in pieces:
         el, start, end, mode = pc["els"][0], pc["start"], pc["end"], pc["mode"]
         title = pc.get("title") or page.piece_title(el)
+        if rel.endswith(".cshtml") and "@" in title:
+            title = RAZOR_EXPR.sub("", title).strip(" -:|") or TAG_WORDS.get(el.tag) or ("Heading" if el.tag in HEADINGS else f"<{el.tag}> block")
         if mode == "open":
             title += " (opening tag)"
         key = (_static_id(el) or (_static_classes(el) or [el.tag])[0]) + ("-open" if mode == "open" else "")
@@ -372,6 +412,12 @@ def _explain_frame(page, end):
         bits.append("The <head> holds the page title, styles and anything the browser should load first.")
     if page.jinja:
         bits.append("The {{ ... }} and {% ... %} parts are filled in on the server before the browser sees the HTML.")
+    if page.rel.endswith(".cshtml"):
+        if re.search(r"^\s*@page\b", head, re.M):
+            bits.append("@page makes this file a Razor Page: it answers its own address.")
+        if re.search(r"^\s*@model\b", head, re.M):
+            bits.append("@model names the C# class that hands this page its data (Model).")
+        bits.append("Lines starting with @ are C# that runs on the server while the page is built.")
     return " ".join(bits) or "The top of the template."
 
 
@@ -381,6 +427,8 @@ def _explain_piece(el, code, mode):
         return (f"A form. When it is submitted, the browser sends every field in it to the server as a {method} request, "
                 "to the address in its action.")
     if el.tag == "table":
+        if "@foreach" in code:
+            return "A table. Rows inside its @foreach loop repeat once for each item the server handed the page."
         return "A table. Rows written with a {% for %} loop repeat once for each item the server handed the page." if "{%" in code and "for " in code else "A table on the page."
     if el.tag == "nav":
         return "Links for moving around the app."
@@ -394,6 +442,10 @@ def _explain_piece(el, code, mode):
         return "An empty drawing area that a script fills in, often with a chart."
     if "{% for" in code:
         return "Part of the page. Its {% for %} loop repeats the HTML inside once for each item the server sent."
+    if "@foreach" in code:
+        return "Part of the page. Its @foreach loop repeats the HTML inside once for each item the server sent."
+    if re.search(r"@[A-Za-z(]", code) and not re.search(r"@media|@import|@keyframes", code):
+        return "Part of the page. The @ parts are C# the server runs to fill in values before sending the HTML."
     if "{{" in code:
         return "Part of the page. The {{ ... }} parts are values the server fills in before sending the HTML."
     return "Part of the page."

@@ -21,6 +21,7 @@ SKIP_DIRS = {
     "dist", "build", ".next", ".nuxt", ".svelte-kit", ".output", "coverage",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".cache",
     ".idea", ".vscode", ".claude", "target", ".terraform", ".gradle",
+    "bin", "obj", ".vs", "packages", "TestResults",
 }
 ALLOWED_DOTFILES = {".gitignore", ".dockerignore", ".editorconfig", ".nvmrc", ".python-version"}
 SECRET_SUFFIXES = (
@@ -29,6 +30,10 @@ SECRET_SUFFIXES = (
     ".pyc", ".pyo", ".log", ".dump", ".bak",
 )
 SECRET_WORDS = ("secret", "credential", "private_key", "privatekey", "id_rsa", "id_ed25519", "id_ecdsa", "htpasswd")
+# .NET settings files often hold connection strings and keys (launchSettings.json
+# can set environment variables for the app).
+SETTINGS_FILES = ("appsettings", "launchsettings", "web.config", "app.config", "connectionstrings")
+SETTINGS_SUFFIXES = (".pubxml", ".pubxml.user", ".user", ".publishsettings", ".azurepubxml")
 
 LANGS = {
     ".py": "python", ".pyi": "python",
@@ -43,6 +48,7 @@ LANGS = {
     ".sh": "bash", ".bash": "bash", ".zsh": "bash", ".ps1": "powershell", ".bat": "dos",
     ".xml": "xml", ".svg": "xml", ".csv": "plaintext",
     ".go": "go", ".rb": "ruby", ".php": "php", ".java": "java", ".kt": "kotlin", ".cs": "csharp",
+    ".cshtml": "xml", ".razor": "xml", ".csproj": "xml", ".props": "xml", ".targets": "xml", ".sln": "plaintext",
     ".rs": "rust", ".swift": "swift", ".c": "c", ".h": "c", ".cpp": "cpp", ".hpp": "cpp",
 }
 NAMED_LANGS = {
@@ -69,6 +75,8 @@ def looks_secret(name):
     if low.startswith(".") and name not in ALLOWED_DOTFILES:
         return True
     if any(w in low for w in SECRET_WORDS) or low.endswith(".env") or ".env." in low:
+        return True
+    if low.startswith(SETTINGS_FILES) or low.endswith(SETTINGS_SUFFIXES):
         return True
     return low.endswith(SECRET_SUFFIXES)
 
@@ -196,7 +204,7 @@ class FileIndex:
         info, full = self._full(rel)
         if not info["text"]:
             return info, None
-        with open(full, encoding="utf-8", errors="replace") as f:
+        with open(full, encoding="utf-8-sig", errors="replace") as f:   # -sig: drop a byte-order mark
             return info, f.read()
 
     def read_image(self, rel):

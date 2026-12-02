@@ -1,0 +1,17 @@
+@page
+@model DotnetApp.Pages.Thrusters.IndexModel
+@{
+    ViewData["Title"] = "Thrusters";
+}
+<h1>Thrusters</h1>
+<ul class="thrusters">
+@foreach (var t in Model.Thrusters)
+{
+    <li>
+        @t.Name
+        <form method="post" asp-page-handler="Delete" asp-route-id="@t.Id">
+            <button>Delete</button>
+        </form>
+    </li>
+}
+</ul>

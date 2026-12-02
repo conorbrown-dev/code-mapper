@@ -1,0 +1,9 @@
+@model Report
+@{
+    ViewData["Title"] = Model.Title;
+}
+<h1>@Model.Title</h1>
+<dl class="details">
+    <dt>Peak thrust</dt><dd>@Model.PeakThrust</dd>
+</dl>
+<a asp-action="Index">Back to the list</a>

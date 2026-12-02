@@ -8,18 +8,18 @@ can point at them), then Python, JavaScript and templates, then every fact
 import os
 import re
 
-from . import externals, lang_js, lang_python, lang_sql, lang_templates
+from . import externals, lang_csharp, lang_js, lang_python, lang_sql, lang_templates
 from .model import LAYERS, Builder, humanize, path_matches, route_regex
 
 LANG_NAMES = {"python": "Python", "javascript": "JavaScript", "typescript": "TypeScript", "django": "HTML templates",
-              "xml": "HTML", "sql": "SQL"}
+              "xml": "HTML", "sql": "SQL", "csharp": "C#"}
 
 
 def build(files, config):
     b = Builder(files, config)
     lang_sql.run(b)
     for rel in sorted(files.files):
-        if rel.endswith((".py",) + lang_js.JS_EXT):
+        if rel.endswith((".py", ".cs") + lang_js.JS_EXT):
             text = files.source(rel)
             if text and re.search(r"CREATE\s+(?:TEMP\w*\s+)?TABLE", text, re.I):
                 lang_sql.tables_from_text(b, rel, text)
@@ -28,6 +28,7 @@ def build(files, config):
     js = lang_js.JsAnalyzer(b)
     js.run()
     lang_templates.run(b)
+    lang_csharp.CSharpAnalyzer(b).run()
     lang_sql.link_refs(b)
     browser_file_nodes(b, js)
     resolve(b, js)
@@ -83,7 +84,7 @@ def resolve(b, js):
     endpoints = {}
     for kind, src, value, extra in b.facts:
         if kind == "route":
-            b.nodes[src]["regex"] = route_regex(value)
+            b.nodes[src]["regex"] = route_regex(value, extra.get("ci"))
             routes.append((src, b.nodes[src]["regex"], extra.get("methods") or ["GET"], bool(extra.get("client"))))
             for name in extra.get("names") or []:
                 endpoints.setdefault(name, src)
@@ -142,7 +143,7 @@ def resolve(b, js):
         elif kind == "script":
             if value.startswith(("http://", "https://", "//")):
                 continue
-            want = value.split("?")[0].lstrip("/")
+            want = value.split("?")[0].lstrip("~").lstrip("/")
             cands = [r for r in js.files if r == want or r.endswith("/" + want)]
             if not cands:
                 base = want.rsplit("/", 1)[-1]
@@ -163,7 +164,7 @@ def resolve(b, js):
                     names.add(alias)
         for pid in b.pages[rel]["pieces"]:
             code = b.nodes[pid]["code"]
-            jinja = " ".join(re.findall(r"\{\{.*?\}\}|\{%.*?%\}|<%.*?%>", code, re.S))
+            jinja = code if rel.endswith(".cshtml") else " ".join(re.findall(r"\{\{.*?\}\}|\{%.*?%\}|<%.*?%>", code, re.S))
             for rid, names in by_route.items():
                 if any(re.search(r"\b" + re.escape(v) + r"\b", jinja) for v in names):
                     b.edge(pid, rid, "gets its data from")
@@ -280,7 +281,8 @@ def default_explain(b, n, out_edges, in_edges):
             text += " It answers with a page, filled in on the server."
         elif any(k == "redirects to" for _i, k in outs):
             text += " When it's done it sends the browser on to another address."
-        elif re.search(r"jsonify|JSONResponse|\.json\(|return\s*\{|res\.send|Response\(", n.get("code", "")):
+        elif re.search(r"jsonify|JSONResponse|\.json\(|return\s*\{|res\.send|Response\(|\b(?:Ok|Json|CreatedAtAction|NotFound)\(|"
+                       r"\bT?y?p?e?d?Results\.", n.get("code", "")):
             text += " It answers with data (usually JSON) rather than a whole page."
         return text
     if n["layer"] == "data":

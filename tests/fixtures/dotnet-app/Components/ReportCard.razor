@@ -1,0 +1,8 @@
+<div class="card">
+    <h3>@Report.Title</h3>
+    <a href="/reports/details/@Report.Id">Open</a>
+</div>
+
+@code {
+    [Parameter] public Report Report { get; set; } = default!;
+}

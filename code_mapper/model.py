@@ -39,17 +39,23 @@ def sql_table_uses(text, known_tables):
     return found
 
 
-def route_regex(path):
-    """'/reports/<int:id>' or '/items/{id}' or '/users/:id' -> a regex for a real path."""
+def route_regex(path, ci=False):
+    """'/reports/<int:id>' or '/items/{id}' or '/users/:id' -> a regex for a real path.
+    ci: ignore upper and lower case (ASP.NET does), written as a leading (?i)."""
     out, i = "", 0
     for m in re.finditer(r"<[^<>]+>|\{[^{}]+\}|:\w+|\*", path):
         out += re.escape(path[i:m.start()])
         tok = m.group(0)
-        out += ".*" if (tok == "*" or tok.endswith(":path>") or tok.endswith(":path}")) else "[^/]+"
+        if tok == "*" or tok.endswith(":path>") or tok.endswith(":path}") or tok.startswith("{*"):
+            out += ".*"                                    # the rest of the address
+        elif tok.startswith("{") and tok.endswith("?}") and out.endswith("/"):
+            out = out[:-1] + "(?:/[^/]+)?"                 # ASP.NET's optional {id?}
+        else:
+            out += "[^/]+"
         i = m.end()
     out += re.escape(path[i:])
     out = out.rstrip("/") if out not in ("", "/") else out
-    return "^" + out + "/?$"
+    return ("(?i)" if ci else "") + "^" + out + "/?$"
 
 
 def path_matches(regex, path):

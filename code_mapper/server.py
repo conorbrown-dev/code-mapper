@@ -89,6 +89,11 @@ class Handler(BaseHTTPRequestHandler):
         headers["Accept-Encoding"] = "identity"      # so HTML pages can be read and changed
         headers["X-Forwarded-Host"] = self.headers.get("Host", "")
         headers["X-Forwarded-Proto"] = "http"
+        for k in [k for k in headers if k.lower() == "origin"]:
+            # To the app, a page it sent is posting back to itself (Django and
+            # ASP.NET check this before accepting a form).
+            if headers[k].split("://", 1)[-1] == self.headers.get("Host", ""):
+                headers[k] = f"{app.scheme}://{app.netloc}"
         if body is not None:
             headers["Content-Length"] = str(len(body))
         conn = _connect(app)
@@ -197,6 +202,21 @@ class Handler(BaseHTTPRequestHandler):
         return location
 
 
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def _tls(app):
+    """TLS settings for the app. An app on this computer (such as ASP.NET's
+    https://localhost:7001) usually has a self-signed development certificate,
+    which can't be checked, so for localhost only it is accepted as is."""
+    if app.hostname in LOCAL_HOSTS or (app.hostname or "").endswith(".localhost"):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    return ssl.create_default_context()
+
+
 def _connect(app):
     """A connection to the app, through the computer's web proxy when it has one
     and the app isn't on this machine."""
@@ -206,11 +226,12 @@ def _connect(app):
     if proxy and not proxy_bypass(app.hostname):
         p = urlsplit(proxy if "://" in proxy else "http://" + proxy)
         if secure:
-            conn = http.client.HTTPSConnection(p.hostname, p.port or 8080, timeout=300)
+            conn = http.client.HTTPSConnection(p.hostname, p.port or 8080, timeout=300, context=_tls(app))
             conn.set_tunnel(app.hostname, port)
             return conn
-    cls = http.client.HTTPSConnection if secure else http.client.HTTPConnection
-    return cls(app.hostname, port, timeout=300)
+    if secure:
+        return http.client.HTTPSConnection(app.hostname, port, timeout=300, context=_tls(app))
+    return http.client.HTTPConnection(app.hostname, port, timeout=300)
 
 
 def _raw_connect(app):
@@ -219,7 +240,7 @@ def _raw_connect(app):
     port = app.port or (443 if secure else 80)
     sock = socket.create_connection((app.hostname, port), timeout=30)
     if secure:
-        sock = ssl.create_default_context().wrap_socket(sock, server_hostname=app.hostname)
+        sock = _tls(app).wrap_socket(sock, server_hostname=app.hostname)
     return sock
 
 

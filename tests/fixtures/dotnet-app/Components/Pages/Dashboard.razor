@@ -1,0 +1,22 @@
+@page "/dashboard"
+@inject IReportService Reports
+@inject NavigationManager Nav
+
+<h1>Dashboard</h1>
+@foreach (var r in reports)
+{
+    <ReportCard Report="r" />
+}
+<button @onclick="Refresh">Refresh</button>
+
+@code {
+    private List<Report> reports = new();
+
+    protected override async Task OnInitializedAsync() => await Refresh();
+
+    private async Task Refresh()
+    {
+        reports = await Reports.AllAsync();
+        if (reports.Count == 0) Nav.NavigateTo("/reports/create");
+    }
+}
