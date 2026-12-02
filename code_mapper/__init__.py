@@ -2,4 +2,4 @@
 
 Run `code-mapper` (or `python -m code_mapper`) inside any repo. See README.md.
 """
-__version__ = "0.1.0"
+__version__ = "0.2.0"

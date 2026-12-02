@@ -29,6 +29,8 @@ code-mapper --app 5000
 
 Start your app as usual (here on port 5000), then open **http://127.0.0.1:7700** instead of the app's own address. Everything goes through to your app untouched, and each page comes back with a **Dev mode** button in the bottom-right corner (or press the <kbd>`</kbd> key). This works for Flask, FastAPI, Django, Express, Next.js or anything else that serves web pages, with no change to the app.
 
+For a React app, point it at the dev server, such as `code-mapper --app 5173` for Vite or `code-mapper --app 3000` for Next.js. Live reload keeps working through Code Mapper.
+
 **2. Just the code, no app**
 
 ```
@@ -87,10 +89,15 @@ A page can open the pane from its own code with `CodeMapper.toggle()`, and can p
 | Language | What it finds |
 |---|---|
 | Python | functions, classes and the calls between them; Flask, FastAPI and Django routes; SQLAlchemy, SQLModel and Django models |
-| JavaScript and TypeScript | functions, classes, React components, imports, `fetch` and `axios` calls; Express and Next.js routes; Prisma |
+| JavaScript and TypeScript | functions, classes, imports, `fetch` and `axios` calls; Express and Next.js API routes; Prisma |
+| React | components and which components each one draws; screens from React Router (`<Route>` tags, `createBrowserRouter` and `useRoutes`, nested layouts included) and Next.js page files (`app/**/page.tsx`, `pages/*.tsx`, with their layouts); `<Link>`, `navigate()` and `router.push()` between screens |
 | HTML templates | Jinja, Django, Nunjucks, EJS, Handlebars and plain HTML, split into pieces (header, forms, tables, cards...) with links, forms and scripts traced to the code they reach |
 | SQL | tables and columns from `CREATE TABLE` and `ALTER TABLE ... ADD COLUMN`, in `.sql` files or inside code; foreign keys; which functions read or write each table |
 | Outside services | databases, email, web APIs, cloud storage, Stripe, OpenAI, Claude and more, found from imports |
+
+### React apps
+
+Each screen counts as a page, so **This page** shows the screen you're on, the layouts around it and every component and API call behind them. While the app runs, Code Mapper also reads React's own record of what it drew, so **Point at the page** lands on the exact component behind anything you click, and clicking a component's box outlines it on the page. That part needs the development build (`npm run dev`), because a production build shortens the component names.
 
 It reads the code rather than running it. So anything decided only while the app runs, such as a function picked from a dictionary or an address built from pieces, may be missing an arrow.
 

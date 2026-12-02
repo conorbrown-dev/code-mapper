@@ -16,7 +16,9 @@ Only Python's standard library is used.
 """
 import http.client
 import re
+import select
 import socket
+import ssl
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -58,7 +60,9 @@ class Handler(BaseHTTPRequestHandler):
             if res:
                 self._send(*res)
                 return
-        if self.server.app:
+        if self.server.app and self.headers.get("Upgrade") and "upgrade" in self.headers.get("Connection", "").lower():
+            self._tunnel()
+        elif self.server.app:
             self._proxy()
         elif path in ("/", "") and self.command in ("GET", "HEAD"):
             self.send_response(302)
@@ -148,6 +152,42 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    # ------------------------------------------------------------ websockets
+    def _tunnel(self):
+        """Pass a WebSocket (or other Upgrade) connection straight through, so a
+        dev server's live reload (Vite, Next.js, webpack) keeps working."""
+        app = self.server.app
+        self.close_connection = True
+        try:
+            upstream = _raw_connect(app)
+        except OSError as e:
+            self._send(502, "text/plain; charset=utf-8", f"Code Mapper can't reach the app: {e}\n".encode())
+            return
+        lines = [f"{self.command} {self.path} HTTP/1.1"]
+        mine = self.headers.get("Host", "")
+        for k, v in self.headers.items():
+            low = k.lower()
+            if low == "host":
+                v = app.netloc
+            elif low == "origin" and mine and v.split("://", 1)[-1] == mine:
+                v = f"{app.scheme}://{app.netloc}"       # to the app, the page came from itself
+            elif low in ("proxy-connection", "proxy-authorization"):
+                continue
+            lines.append(f"{k}: {v}")
+        try:
+            upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+            client = self.connection
+            client.settimeout(None)
+            upstream.settimeout(None)
+            _pipe(client, upstream)
+        except OSError:
+            pass
+        finally:
+            try:
+                upstream.close()
+            except OSError:
+                pass
+
     def _local(self, location):
         """A redirect to the app's own address becomes one to this server."""
         app = self.server.app
@@ -171,6 +211,36 @@ def _connect(app):
             return conn
     cls = http.client.HTTPSConnection if secure else http.client.HTTPConnection
     return cls(app.hostname, port, timeout=300)
+
+
+def _raw_connect(app):
+    """A plain socket to the app (TLS for https), for tunnelled connections."""
+    secure = app.scheme == "https"
+    port = app.port or (443 if secure else 80)
+    sock = socket.create_connection((app.hostname, port), timeout=30)
+    if secure:
+        sock = ssl.create_default_context().wrap_socket(sock, server_hostname=app.hostname)
+    return sock
+
+
+def _pipe(a, b):
+    """Copy bytes both ways until either side closes."""
+    peers = {a: b, b: a}
+    while True:
+        # TLS can hold bytes that select() can't see.
+        ready = [s for s in (a, b) if isinstance(s, ssl.SSLSocket) and s.pending()]
+        if not ready:
+            ready, _, broken = select.select([a, b], [], [a, b], 300)
+            if broken or not ready:
+                return
+        for s in ready:
+            try:
+                data = s.recv(CHUNK)
+            except (ssl.SSLWantReadError, BlockingIOError):
+                continue
+            if not data:
+                return
+            peers[s].sendall(data)
 
 
 BAD_GATEWAY = """<!DOCTYPE html><meta charset="utf-8"><title>App not answering</title>

@@ -67,6 +67,7 @@
     selected: null, trail: [], trailAt: -1,
     view: { x: 40, y: 20, s: 0.7 },
     tree: null, file: null, picking: false, popped: false,
+    react: false, compByName: {}, live: null,
   };
 
   // Each browser tab gets an id that survives page loads, so a popped-out
@@ -297,6 +298,9 @@
       g.edges.forEach(e => { if (S.out[e.from] && S.inc[e.to]) { S.out[e.from].push(e); S.inc[e.to].push(e); } });
       const l = canvas.querySelector('.cm-loading'); if (l) l.remove();
       LAYERS[2].blurb = routeBlurb(g.frameworks);
+      S.react = (g.frameworks || []).some(f => /react|next/i.test(f));
+      if (S.react) LAYERS[0].blurb = 'React components and HTML that draw the screen';
+      g.nodes.forEach(n => { if (n.kind === 'component') (S.compByName[n.name] = S.compByName[n.name] || []).push(n.id); });
       if (STANDALONE) fillPagePicker(); else { PAGE = detectPage(); S.hostHref = hostHref(); }
     }).catch(err => {
       const l = canvas.querySelector('.cm-loading');
@@ -307,8 +311,19 @@
 
   // The page's own pieces, plus the pieces of the templates it extends or includes.
   function pageSet() {
-    const p = S.graph && S.graph.pages[PAGE];
+    const p = curPage();
     return new Set(p ? p.pieces : []);
+  }
+  // The page in front of us: a template or React screen the code describes,
+  // plus, in a React app, the components actually on the screen right now.
+  function curPage() {
+    const g = S.graph; if (!g) return null;
+    const p = g.pages[PAGE];
+    if (STANDALONE || !S.react) return p || null;
+    const live = reactScan();
+    if (!live.ids.size) return p || null;
+    if (!p) return { pieces: [...live.ids], own: [], routes: [], route: null, live: true };
+    return Object.assign({}, p, { pieces: [...new Set(p.pieces.concat([...live.ids]))] });
   }
   function onThisPage(n) { return !!n.page && S.pageSet && S.pageSet.has(n.id); }
   function rendersOtherPage(id) {
@@ -332,11 +347,15 @@
     let cands = pages.filter(([, p]) => p.routes.some(r => hits.has(r)));
     const byRoute = cands.length > 0;
     if (!byRoute) cands = pages.filter(([, p]) => p.full);
-    let best = '', bestScore = 0;
+    let best = '', bestScore = byRoute ? -1 : 0;
+    // How much of an address a route spells out: /reports/:id beats /*.
+    const fixed = p => Math.max(0, ...p.routes.filter(r => hits.has(r)).map(r => (S.byId[r].route || '').replace(/<[^>]+>|\{[^}]+\}|:\w+|\*/g, '').length));
     cands.forEach(([key, p]) => {
       const own = p.own.map(id => S.byId[id]).filter(n => n && n.selector);
       const found = own.filter(n => safeQuery(n.selector).length).length;
-      const score = own.length ? found / own.length + found * 0.001 : 0;
+      let score = own.length ? found / own.length + found * 0.001 : 0;
+      if (byRoute) score += fixed(p) * 1e-6;
+      if (p.react && S.react && reactScan().ids.has(p.routes[0])) score += 1;   // its screen is drawn right now
       if (score > bestScore) { best = key; bestScore = score; }
     });
     if (byRoute) return best || cands[0][0];
@@ -373,8 +392,8 @@
     const g = S.graph;
     const vis = new Set();
     S.pageSet = pageSet();
-    if (S.scope === 'all' || !g.pages[PAGE]) { g.nodes.forEach(n => vis.add(n.id)); return vis; }
-    const page = g.pages[PAGE];
+    const page = curPage();
+    if (S.scope === 'all' || !page) { g.nodes.forEach(n => vis.add(n.id)); return vis; }
     const queue = page.pieces.filter(id => S.byId[id]);
     if (page.route) queue.push(page.route);
     queue.forEach(id => vis.add(id));
@@ -401,7 +420,7 @@
     const tag = KIND_TAG[n.kind] || TAG[n.layer] || n.layer;
     const title = el('span', { class: 'cm-card-title', text: n.title });
     const headKids = [el('span', { class: 'cm-tag', text: tag }), title];
-    if (n.route) headKids.push(el('span', { class: 'cm-route', text: (n.methods || ['GET']).join(' ') + ' ' + n.route }));
+    if (n.route) headKids.push(el('span', { class: 'cm-route', text: n.client ? 'screen ' + n.route : (n.methods || ['GET']).join(' ') + ' ' + n.route }));
     if (n.page && !onThisPage(n) && n.layer === 'page' && S.scope !== 'all') headKids.push(el('span', { class: 'cm-route', text: 'other page' }));
     const card = el('div', { class: `cm-card cm-l-${n.layer} cm-k-${n.kind}`, 'data-id': n.id }, [
       el('div', { class: 'cm-card-head' }, headKids),
@@ -448,7 +467,7 @@
     if (!S.graph) return;
     S.visible = computeVisible();
     if (!STANDALONE && hostNote && !POPUP) {
-      hostNote.textContent = S.scope === 'page' && !S.graph.pages[PAGE] ? "Couldn't tell which page this is, so showing the whole app" : '';
+      hostNote.textContent = S.scope === 'page' && !curPage() ? "Couldn't tell which page this is, so showing the whole app" : '';
     }
     canvas.querySelectorAll('.cm-card, .cm-colhead').forEach(c => c.remove());
     // Column headers
@@ -560,7 +579,7 @@
     renderTrail();
     if (opts.center) centerOn(id);
     const n = S.byId[id];
-    if (!STANDALONE && onThisPage(n) && n.selector) highlightOnPage(n); else clearPageHighlight();
+    if (!STANDALONE && onThisPage(n) && (n.selector || n.kind === 'component')) highlightOnPage(n); else clearPageHighlight();
   }
 
   function markSelection() {
@@ -712,6 +731,7 @@
     if (!href || href === S.hostHref) return;
     S.hostHref = href;
     setTimeout(() => {
+      S.live = null;
       const p = detectPage();
       if (p !== PAGE) { PAGE = p; setPicking(false); clearPageHighlight(); if (S.open && canvas && canvas.querySelector('.cm-card')) renderDiagram(S.scope === 'page'); }
     }, 300);
@@ -729,7 +749,7 @@
   }
   function highlightOnPage(n) {
     clearPageHighlight();
-    const els = visibleEls(safeQuery(n.selector));
+    const els = visibleEls(n.selector ? safeQuery(n.selector) : reactEls(n.id));
     if (!els.length) return;
     S.hlEls = els; S.hlTitle = n.title;
     els[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -761,7 +781,112 @@
         }
       });
     });
+    if (!best && S.react) best = reactAt(target);
     return best;
+  }
+
+  // ----------------------------------------------------------- React
+  // React keeps its own tree of components (its "fibers") and hangs a
+  // pointer to it on every element it draws. Reading that tree tells us
+  // which component drew any part of the screen, by the component's name.
+  // A production build shortens the names, so this needs the dev server.
+  function fiberOf(x) {
+    for (let e = x; e && e.nodeType === 1; e = e.parentElement) {
+      for (const k of Object.keys(e)) if (k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')) return e[k];
+    }
+    return null;
+  }
+  const COMPONENT_TAGS = new Set([0, 1, 2, 11, 14, 15]);
+  function fiberName(f) {
+    const t = f.type;
+    if (typeof t === 'function') return t.displayName || t.name || '';
+    if (t && typeof t === 'object') {
+      if (t.displayName) return t.displayName;
+      const inner = t.render || t.type;
+      if (typeof inner === 'function') return inner.displayName || inner.name || '';
+      if (inner && typeof inner === 'object') return inner.displayName || (inner.render && inner.render.name) || '';
+    }
+    return '';
+  }
+  // The shape in the diagram for a component fiber, if there is one.
+  function nodeForFiber(f, prefer) {
+    if (!COMPONENT_TAGS.has(f.tag)) return null;
+    const ids = S.compByName[fiberName(f)];
+    if (!ids || !ids.length) return null;
+    if (ids.length === 1) return ids[0];
+    const src = f._debugSource && f._debugSource.fileName ? f._debugSource.fileName.replace(/\\/g, '/') : '';
+    if (src) { const hit = ids.find(id => src.endsWith('/' + S.byId[id].file)); if (hit) return hit; }
+    const inPage = prefer ? ids.filter(id => prefer.has(id)) : [];
+    return inPage.length === 1 ? inPage[0] : null;
+  }
+  function reactRoots() {
+    const d = hostDoc(); if (!d || !d.body) return [];
+    const roots = [];
+    const all = d.body.querySelectorAll('*');
+    for (let i = 0; i < all.length && i < 20000; i++) {
+      const e = all[i];
+      if (pane && pane.contains(e)) continue;
+      if (e._reactRootContainer) { const r = e._reactRootContainer._internalRoot || e._reactRootContainer; if (r && r.current) roots.push(r.current); continue; }
+      for (const k of Object.keys(e)) if (k.startsWith('__reactContainer$')) { const f = e[k]; roots.push(f && f.stateNode && f.stateNode.current ? f.stateNode.current : f); break; }
+    }
+    return roots;
+  }
+  // Every component on the screen now: {ids, fibers: id -> [fiber]}.
+  // Read again at most twice a second.
+  function reactScan() {
+    const now = Date.now();
+    if (S.live && now - S.live.at < 500) return S.live;
+    const live = { at: now, ids: new Set(), fibers: new Map() };
+    S.live = live;
+    if (!S.graph) return live;
+    const p = S.graph.pages[PAGE];
+    const prefer = p ? new Set(p.pieces) : null;
+    let count = 0;
+    reactRoots().forEach(root => {
+      const stack = [root];
+      while (stack.length && count < 50000) {
+        const f = stack.pop(); count++;
+        const id = nodeForFiber(f, prefer);
+        if (id) {
+          live.ids.add(id);
+          const list = live.fibers.get(id) || [];
+          if (list.length < 50) list.push(f);
+          live.fibers.set(id, list);
+        }
+        if (f.sibling) stack.push(f.sibling);
+        if (f.child) stack.push(f.child);
+      }
+    });
+    return live;
+  }
+  // The elements a component drew: the outermost elements under it.
+  function hostEls(fiber) {
+    const out = [], stack = fiber.child ? [fiber.child] : [];
+    while (stack.length && out.length < 200) {
+      const f = stack.pop();
+      if (f.tag === 5 && f.stateNode && f.stateNode.nodeType === 1) out.push(f.stateNode);
+      else if (f.child) stack.push(f.child);
+      if (f.sibling && f !== fiber) stack.push(f.sibling);
+    }
+    return out.reverse();
+  }
+  function reactEls(id) {
+    const fibers = reactScan().fibers.get(id) || [];
+    const out = [];
+    fibers.forEach(f => hostEls(f).forEach(x => { if (!out.includes(x)) out.push(x); }));
+    return out;
+  }
+  // The innermost component in the diagram that drew this element.
+  function reactAt(target) {
+    const set = S.pageSet || pageSet();
+    for (let f = fiberOf(target); f; f = f.return) {
+      const id = nodeForFiber(f, set);
+      if (!id) continue;
+      const els = visibleEls(hostEls(f));
+      const box = els.find(x => x.contains(target)) || els[0];
+      if (box) return { n: S.byId[id], x: box };
+    }
+    return null;
   }
   function setPicking(on) {
     S.picking = on;

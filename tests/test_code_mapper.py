@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import shutil
+import socket
 import tempfile
 import threading
 import unittest
@@ -13,7 +14,8 @@ from code_mapper.files import FileIndex
 from code_mapper.server import Server, normalize_app
 from code_mapper.wsgi import CodeMapMiddleware
 
-FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "shop")
+FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
+FIXTURE = os.path.join(FIXTURES, "shop")
 SECRET = "do-not-show"
 
 
@@ -266,6 +268,99 @@ class Proxy(RepoTest):
         r, body = self.get("/__codemap/api/tree")
         self.assertEqual(r.status, 200)
         self.assertEqual(json.loads(body)["name"], "shop")
+
+    def test_websockets_pass_through(self):
+        """A dev server's live reload: the Upgrade request reaches the app with
+        the app's own Host and Origin, and bytes then flow both ways."""
+        seen = {}
+        ws = socket.socket()
+        ws.bind(("127.0.0.1", 0))
+        ws.listen(1)
+
+        def app_side():
+            conn, _ = ws.accept()
+            req = b""
+            while b"\r\n\r\n" not in req:
+                req += conn.recv(1024)
+            seen["request"] = req.decode()
+            conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+            data = conn.recv(1024)
+            conn.sendall(b"echo:" + data)
+            conn.close()
+        threading.Thread(target=app_side, daemon=True).start()
+        proxy = Server(("127.0.0.1", 0), self.cm, app=f"http://127.0.0.1:{ws.getsockname()[1]}")
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        try:
+            c = socket.create_connection(("127.0.0.1", proxy.server_port), timeout=10)
+            host = f"127.0.0.1:{proxy.server_port}"
+            c.sendall(f"GET /hmr HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nUpgrade: websocket\r\n"
+                      "Connection: Upgrade\r\nSec-WebSocket-Key: abc\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += c.recv(1024)
+            self.assertTrue(head.startswith(b"HTTP/1.1 101"))
+            c.sendall(b"ping")
+            self.assertEqual(c.recv(1024), b"echo:ping")
+            c.close()
+            app = f"127.0.0.1:{ws.getsockname()[1]}"
+            self.assertIn(f"Host: {app}", seen["request"])
+            self.assertIn(f"Origin: http://{app}", seen["request"])
+            self.assertIn("Sec-WebSocket-Key: abc", seen["request"])
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+            ws.close()
+
+
+def react_graph(name):
+    return CodeMap(os.path.join(FIXTURES, name), config={}).graph()
+
+
+class React(unittest.TestCase):
+    def test_react_router_screens(self):
+        g = react_graph("react-app")
+        self.assertIn("React Router", g["frameworks"])
+        screens = {n["route"]: n["name"] for n in g["nodes"] if n.get("client")}
+        self.assertEqual(screens, {"/": "Home", "/reports/:id": "ReportPage", "/*": "NotFound"})
+        page = g["pages"]["screen:/reports/:id"]
+        names = {i.split(":")[-1] for i in page["pieces"]}
+        # the screen, the layouts around it and what they draw, but not the other screens
+        self.assertEqual(names, {"ReportPage", "ReportChart", "Layout", "NavBar", "App"})
+
+    def test_react_arrows(self):
+        g = react_graph("react-app")
+        edges = {(e["from"].split(":")[-1], e["kind"], e["to"].split(":")[-1]) for e in g["edges"]}
+        for want in [("NavBar", "links to", "Home"), ("NavBar", "links to", "ReportPage"),
+                     ("ReportList", "links to", "ReportPage"), ("ReportPage", "goes to", "Home"),
+                     ("Home", "calls", "listReports"), ("listReports", "requests", "listReports"),
+                     ("Layout", "renders", "NavBar"), ("<file>", "renders", "App")]:
+            self.assertIn(want, edges)
+        # fetch() goes to the server, never to a screen
+        self.assertFalse(any(k == "requests" and t in ("Home", "ReportPage", "NotFound") for _f, k, t in edges))
+
+    def test_jsx_text_does_not_confuse_the_reader(self):
+        from code_mapper.lang_js import mask
+        src = "function A() {\n  return (<p>Don't {a} / it's <i/></p>);\n}\nconst B = 1;\n"
+        masked = mask(src)
+        self.assertEqual(masked.count("{"), src.count("{"))
+        self.assertIn("const B = 1;", masked)
+        names = {n["name"] for n in react_graph("react-app")["nodes"] if n.get("kind") == "component"}
+        self.assertTrue({"NavBar", "ReportList", "NotFound"} <= names)
+
+    def test_route_objects(self):
+        g = react_graph("react-objects")
+        screens = {n["route"]: n["name"] for n in g["nodes"] if n.get("client")}
+        self.assertEqual(screens, {"/": "Products", "/products/:id": "ProductDetail", "/settings": "Settings"})
+        self.assertIn("js:src/main.tsx:Shell", g["pages"]["screen:/settings"]["pieces"])
+
+    def test_next_pages(self):
+        g = react_graph("next-app")
+        screens = {n["route"]: n["file"] for n in g["nodes"] if n.get("client")}
+        self.assertEqual(screens, {"/": "app/page.tsx", "/about": "app/(marketing)/about/page.tsx",
+                                   "/reports/:id": "app/reports/[id]/page.tsx"})
+        self.assertIn("components/Header.tsx", {i.split(":")[1] for i in g["pages"]["screen:/about"]["pieces"]})
+        api = [r for r in g["routes"] if not r["client"]]
+        self.assertEqual([r["route"] for r in api], ["/api/reports"])
 
 
 if __name__ == "__main__":

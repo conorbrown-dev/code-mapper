@@ -63,6 +63,8 @@ def resolve_template(b, name):
     name = name.lstrip("/")
     cands = []
     for rel in b.pages:
+        if b.pages[rel].get("react"):
+            continue
         base = rel
         if rel == name or rel.endswith("/" + name):
             cands.append(rel)
@@ -82,7 +84,7 @@ def resolve(b, js):
     for kind, src, value, extra in b.facts:
         if kind == "route":
             b.nodes[src]["regex"] = route_regex(value)
-            routes.append((src, b.nodes[src]["regex"], extra.get("methods") or ["GET"]))
+            routes.append((src, b.nodes[src]["regex"], extra.get("methods") or ["GET"], bool(extra.get("client"))))
             for name in extra.get("names") or []:
                 endpoints.setdefault(name, src)
                 endpoints.setdefault(name.split(".")[-1], src)
@@ -90,13 +92,20 @@ def resolve(b, js):
 
     def match_url(path, verb):
         path = path.split("?")[0].split("#")[0] or "/"
-        hits = [(rid, methods) for rid, rx, methods in routes if path_matches(rx, path)]
+        hits = [(rid, methods, client) for rid, rx, methods, client in routes if path_matches(rx, path)]
+        # A fetch() or a form goes to the server; moving around the app goes
+        # to a screen the browser draws, when there is one for that address.
+        if verb in ("requests", "submits to"):
+            hits = [h for h in hits if not h[2]]
+        elif any(h[2] for h in hits) and verb in ("goes to", "links to"):
+            hits = [h for h in hits if h[2]]
+        hits = [h[:2] for h in hits]
         if len(hits) > 1:
             want = {"POST", "PUT", "PATCH", "DELETE"} if verb == "submits to" else {"GET"}
             better = [h for h in hits if set(h[1]) & want or "ALL" in h[1]]
             hits = better or hits
             # prefer the most specific pattern (the longest fixed text)
-            hits.sort(key=lambda h: -len(re.sub(r"<[^>]+>|\{[^}]+\}|:\w+", "", b.nodes[h[0]]["route"] or "")))
+            hits.sort(key=lambda h: -len(re.sub(r"<[^>]+>|\{[^}]+\}|:\w+|\*", "", b.nodes[h[0]]["route"] or "")))
             hits = hits[:1]
         return [h[0] for h in hits]
 
@@ -173,6 +182,22 @@ def page_closure(b, rel, seen=None):
     return out
 
 
+def screen_closure(b, page, out_edges, screens):
+    """A React screen's pieces: the screen, the layouts around it, and every
+    component they draw, but not the other screens a layout can switch to."""
+    mine = {page["screen"], *page["shells"]}
+    out, queue = [], [page["screen"]] + list(page["shells"])
+    while queue:
+        nid = queue.pop(0)
+        if nid in out or nid not in b.nodes:
+            continue
+        out.append(nid)
+        for target, kind in out_edges.get(nid, []):
+            if "renders" in kind.split(" & ") and b.nodes[target].get("kind") == "component" and (target not in screens or target in mine):
+                queue.append(target)
+    return out
+
+
 def finish(b):
     nodes, edges = b.nodes, b.edges
     out_edges, in_edges = {}, {}
@@ -215,9 +240,16 @@ def finish(b):
                 n["code"] = "# Libraries used for this\n" + "\n".join(details)
             n["columns"] = None
 
+    react_screens = {p["screen"] for p in b.pages.values() if p.get("react")}
     for p_rel, p in b.pages.items():
         p["own"] = list(p["pieces"])
-        p["pieces"] = page_closure(b, p_rel)
+        if p.get("react"):
+            p["pieces"] = screen_closure(b, p, out_edges, react_screens)
+        else:
+            p["pieces"] = page_closure(b, p_rel)
+    for n in nodes.values():
+        if n.get("kind") == "component":
+            n["page"] = n["file"]
 
 
 def default_explain(b, n, out_edges, in_edges):
@@ -234,6 +266,13 @@ def default_explain(b, n, out_edges, in_edges):
             return ", ".join(uniq[:3]) + f" and {len(uniq) - 3} more"
         return uniq[0] if len(uniq) == 1 else ", ".join(uniq[:-1]) + " and " + uniq[-1]
 
+    if n.get("client"):
+        if n.get("next"):
+            return f"The page Next.js shows at {n['route']}. It is a React component, drawn from the JSX it returns."
+        where = ("no other screen matches the address" if n["route"] in ("*", "/*")
+                 else f"the address is {n['route']}")
+        return (f"The screen React shows when {where}. The browser swaps it in "
+                "without loading a new page from the server.")
     if n.get("route"):
         text = f"Runs on the server when the browser asks for {' / '.join(n.get('methods') or ['GET'])} {n['route']}."
         page = names(outs, lambda m, k: k == "renders")
@@ -277,6 +316,8 @@ def to_json(b):
             "route": routes[0] if routes else None,
             "full": p.get("full", False),
         }
+        if p.get("react"):
+            pages[rel]["react"] = True
     return {
         "name": name,
         "frameworks": sorted(b.frameworks),
@@ -285,5 +326,6 @@ def to_json(b):
         "edges": [{"from": a, "to": c, "kind": k} for (a, c), k in b.edges.items()],
         "pages": pages,
         "routes": [{"id": n["id"], "route": n["route"], "regex": n.get("regex") or route_regex(n["route"]),
-                    "methods": n.get("methods") or ["GET"]} for n in nodes if n.get("route")],
+                    "methods": n.get("methods") or ["GET"], "client": bool(n.get("client"))}
+                   for n in nodes if n.get("route")],
     }

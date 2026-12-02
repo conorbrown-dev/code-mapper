@@ -17,7 +17,7 @@ import os
 import re
 
 from . import externals
-from .model import sql_table_uses
+from .model import humanize, sql_table_uses
 
 JS_EXT = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts")
 RESOLVE_EXT = ["", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", "/index.js", "/index.ts", "/index.tsx", "/index.jsx"]
@@ -56,7 +56,8 @@ def mask(text):
             j = n if j < 0 else j + 2
             blank(i, j)
             i = j
-        elif c in "'\"":
+        elif c in "'\"" and not (last.isalnum() or last == "_"):
+            # (after a letter it's an apostrophe in JSX text, like Don't, not a string)
             j = i + 1
             while j < n and text[j] != c and text[j] != "\n":
                 j += 2 if text[j] == "\\" else 1
@@ -81,7 +82,7 @@ def mask(text):
             blank(i + 1, min(j, n))
             i = j + 1
             last = "`"
-        elif c == "/" and (last in REGEX_BEFORE or last == "" or re.search(r"\b(return|typeof|case|in|of)\s*$", text[max(0, i - 8):i])):
+        elif c == "/" and nxt != ">" and text[i - 1:i] != "<" and (last in REGEX_BEFORE or last == "" or re.search(r"\b(return|typeof|case|in|of)\s*$", text[max(0, i - 8):i])):
             j, in_class = i + 1, False
             while j < n and text[j] != "\n":
                 if text[j] == "\\":
@@ -164,6 +165,7 @@ class JsFile:
         self.jsx = bool(re.search(r"<[A-Z][\w.]*[\s/>]|return\s*\(\s*<|=>\s*\(?\s*<[a-zA-Z]", self.masked)) or rel.endswith((".jsx", ".tsx"))
         self.server = False
         self.routes = []         # (node id, path, methods)
+        self.client_routes = []  # (component node id, path, [layout component ids])
         self.prefix_uses = []    # (prefix, local name)
 
 
@@ -434,6 +436,203 @@ class JsAnalyzer:
                 self.b.nodes[target].update(layer="route", route=path, methods=["ALL"])
                 jf.routes.append((target, path, ["ALL"]))
 
+    # ------------------------------------------------------- React pages
+    def collect_client_routes(self, jf):
+        """Screens a React app shows for an address: React Router's <Route>
+        tags and route objects, and Next.js page files."""
+        if not jf.server:
+            if re.search(r"<Route\b", jf.masked):
+                self._jsx_routes(jf)
+            for m in re.finditer(r"\b(?:create(?:Browser|Hash|Memory)Router|useRoutes)\s*\(", jf.masked):
+                self._object_routes(jf, m.end())
+        self._next_pages(jf)
+
+    def _component(self, jf, name):
+        if not name:
+            return None
+        target = self.resolve_call(jf, name)
+        if target and self.b.nodes[target]["kind"] == "component":
+            return target
+        return None
+
+    def _add_screen(self, jf, comp, path, shells):
+        path = "/" + path.strip("/") if path not in ("", "/") else "/"
+        path = re.sub(r"/+", "/", path)
+        shells = [s for s in dict.fromkeys(shells) if s and s != comp]
+        jf.client_routes.append((comp, path, shells))
+
+    def _router_shell(self, jf, at):
+        """The component whose code holds the route list (usually App)."""
+        covering = [r for r in jf.ranges if r[0] <= at <= r[1] and r[3] != "route"]
+        if covering:
+            return jf.defs.get(covering[0][2])
+        return None
+
+    def _jsx_routes(self, jf):
+        m_text, src = jf.masked, jf.src
+        stack = []                                   # (path, layout component) of open <Route>s
+        for m in re.finditer(r"<Route\b|</Route\s*>", m_text):
+            if m.group(0).startswith("</"):
+                if stack:
+                    stack.pop()
+                continue
+            # the end of this tag: the first > outside { }
+            i, depth = m.end(), 0
+            while i < len(m_text):
+                ch = m_text[i]
+                if ch in "{([":
+                    depth += 1
+                elif ch in "})]":
+                    depth -= 1
+                elif ch == ">" and depth == 0:
+                    break
+                i += 1
+            tag = src[m.start():i + 1]
+            closed = m_text[i - 1:i] == "/"
+            pm = re.search(r"\bpath\s*=\s*\{?\s*[\"'`]([^\"'`]*)[\"'`]", tag)
+            em = (re.search(r"\belement\s*=\s*\{\s*<\s*([A-Z][\w$.]*)", tag)
+                  or re.search(r"\b(?:component|Component)\s*=\s*\{\s*([A-Z][\w$.]*)\s*\}", tag))
+            parent = stack[-1][0] if stack else ""
+            if pm:
+                p = pm.group(1)
+                path = p if p.startswith("/") else parent.rstrip("/") + "/" + p
+            else:
+                path = parent                            # an index route or a layout with no path
+            comp = self._component(jf, em.group(1) if em else None)
+            shells = [s[1] for s in stack] + [self._router_shell(jf, m.start())]
+            if comp and closed and (pm or re.search(r"\bindex\b", tag)):
+                self._add_screen(jf, comp, path or "/", shells)
+            if not closed:
+                stack.append((path, comp))
+
+    def _object_routes(self, jf, open_paren):
+        m_text = jf.masked
+        i = open_paren
+        while i < len(m_text) and m_text[i] in " \t\r\n":
+            i += 1
+        if i < len(m_text) and m_text[i] != "[":
+            # a variable that holds the list: useRoutes(routes)
+            vm = re.match(r"([A-Za-z_$][\w$]*)", m_text[i:])
+            if not vm:
+                return
+            dm = re.search(r"(?:const|let|var)\s+" + re.escape(vm.group(1)) + r"\s*(?::[^=]+)?=\s*\[", m_text)
+            if not dm:
+                return
+            i = dm.end() - 1
+        if i >= len(m_text) or m_text[i] != "[":
+            return
+        self._route_array(jf, i, "", [self._router_shell(jf, open_paren)])
+
+    def _route_array(self, jf, open_bracket, parent, shells, depth=0):
+        if depth > 8:
+            return
+        m_text, src = jf.masked, jf.src
+        close = match_close(m_text, open_bracket, "[", "]")
+        k = open_bracket + 1
+        while k < close:
+            if m_text[k] == "{":
+                end = match_close(m_text, k)
+                self._route_object(jf, k, end, parent, shells, depth)
+                k = end + 1
+            elif m_text[k] in "([":
+                k = match_close(m_text, k, m_text[k], ")" if m_text[k] == "(" else "]") + 1
+            else:
+                k += 1
+
+    def _route_object(self, jf, start, end, parent, shells, depth):
+        m_text, src = jf.masked, jf.src
+        props, k, level, key_at = {}, start + 1, 0, start + 1
+        # split the object's own properties at its top-level commas
+        parts, seg = [], start + 1
+        while k < end:
+            ch = m_text[k]
+            if ch in "{([":
+                level += 1
+            elif ch in "})]":
+                level -= 1
+            elif ch == "," and level == 0:
+                parts.append((seg, k))
+                seg = k + 1
+            k += 1
+        parts.append((seg, end))
+        for a, b2 in parts:
+            km = re.match(r"\s*([A-Za-z_$][\w$]*)\s*:", m_text[a:b2])
+            if km:
+                props[km.group(1)] = (a + km.end(), b2)
+        def value(key):
+            if key not in props:
+                return ""
+            a, b2 = props[key]
+            return src[a:b2].strip()
+        pv = re.match(r"[\"'`]([^\"'`]*)[\"'`]", value("path"))
+        p = pv.group(1) if pv else None
+        path = parent if p is None else (p if p.startswith("/") else parent.rstrip("/") + "/" + p)
+        name = None
+        em = re.match(r"\(?\s*<\s*([A-Z][\w$.]*)", value("element"))
+        if em:
+            name = em.group(1)
+        else:
+            cm = re.match(r"([A-Z][\w$.]*)\s*$", value("Component") or value("component"))
+            name = cm.group(1) if cm else None
+        comp = self._component(jf, name)
+        if comp and "children" not in props and (p is not None or value("index").startswith("true")):
+            self._add_screen(jf, comp, path or "/", shells)
+        if "children" in props:
+            a, _b = props["children"]
+            while a < end and m_text[a] in " \t\r\n":
+                a += 1
+            if m_text[a:a + 1] == "[":
+                self._route_array(jf, a, path, shells + [comp], depth + 1)
+
+    def _next_pages(self, jf):
+        """Next.js: app/reports/[id]/page.tsx and pages/reports/[id].tsx."""
+        rel = jf.rel
+        if "Next.js" not in self.b.frameworks:
+            return
+        am = re.search(r"(?:^|/)app((?:/[^/]+)*)/page\.[jt]sx?$", rel)
+        pm = re.search(r"(?:^|/)pages(/.*)\.[jt]sx?$", rel)
+        if am:
+            raw = am.group(1) or "/"
+        elif pm and not pm.group(1).startswith("/api/") and not re.search(r"/_(app|document|error)$", pm.group(1)):
+            raw = re.sub(r"/index$", "", pm.group(1)) or "/"
+        else:
+            return
+        path = re.sub(r"/\([^)]*\)", "", raw)                       # (group) folders aren't in the address
+        path = re.sub(r"\[\[?\.\.\.\w+\]?\]", "*", path)            # [...slug] catches the rest
+        path = re.sub(r"\[(\w+)\]", r":\1", path) or "/"
+        if re.search(r"/@\w+|/\(\.", path):                          # parallel and intercepting routes
+            return
+        dm = re.search(r"export\s+default\s+(?:async\s+)?(?:function|class)\s+([A-Za-z_$][\w$]*)|export\s+default\s+([A-Za-z_$][\w$]*)\s*;?\s*$",
+                       jf.masked, re.M)
+        name = (dm.group(1) or dm.group(2)) if dm else None
+        comp = jf.defs.get(name) if name else None
+        if not comp or self.b.nodes[comp]["kind"] != "component":
+            return
+        shells = []
+        if am:
+            # every layout.tsx in this folder or above wraps the page
+            folder = rel.rsplit("/", 1)[0]
+            top = rel[:rel.find("app/") + 4] if "app/" in rel else ""
+            while folder and len(folder) + 1 >= len(top):
+                for ext in (".tsx", ".jsx", ".js", ".ts"):
+                    lf = self.files.get(folder + "/layout" + ext)
+                    if lf:
+                        lm = re.search(r"export\s+default\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)|export\s+default\s+([A-Za-z_$][\w$]*)", lf.masked)
+                        lname = (lm.group(1) or lm.group(2)) if lm else None
+                        if lname in lf.defs:
+                            shells.insert(0, lf.defs[lname])
+                folder = folder.rsplit("/", 1)[0] if "/" in folder else ""
+        else:
+            base = rel[:rel.find("pages/") + 6] if "pages/" in rel else ""
+            for ext in (".tsx", ".jsx", ".js", ".ts"):
+                af = self.files.get(base + "_app" + ext)
+                if af:
+                    am2 = re.search(r"export\s+default\s+(?:function\s+)?([A-Za-z_$][\w$]*)", af.masked)
+                    if am2 and am2.group(1) in af.defs:
+                        shells.append(af.defs[am2.group(1)])
+        self.b.nodes[comp]["next"] = True
+        self._add_screen(jf, comp, path, shells)
+
     def split_args(self, masked_args):
         parts, depth, cur = [], 0, ""
         for ch in masked_args:
@@ -477,7 +676,7 @@ class JsAnalyzer:
         globals_ = self.global_names
         spans = [(jf.defs.get(name) if kind != "route" else name, name, jf.masked[s:e + 1], jf.src[s:e + 1])
                  for s, e, name, kind in jf.ranges]
-        if "<file>" in jf.defs and b.nodes[jf.defs["<file>"]]["kind"] == "module":
+        if "<file>" in jf.defs and (b.nodes[jf.defs["<file>"]]["kind"] == "module" or not jf.ranges):
             code = b.nodes[jf.defs["<file>"]]["code"]
             spans.append((jf.defs["<file>"], "<file>", mask(code), code))
         for nid, name, body_m, body in spans:
@@ -506,6 +705,10 @@ class JsAnalyzer:
                     b.fact("url", nid, re.sub(r"\$\{[^}]*\}", "x", url), verb="requests")
                 for url in re.findall(r"(?:location\.href\s*=|location\.assign\(|navigate\(|router\.push\(|redirect\()\s*[`'\"](/[^`'\"]*)[`'\"]", body):
                     b.fact("url", nid, re.sub(r"\$\{[^}]*\}", "x", url), verb="redirects to" if jf.server else "goes to")
+                if jf.jsx:
+                    # <Link to="/reports">, <NavLink to=...>, <a href="/...">, Next's <Link href=...>
+                    for url in re.findall(r"<(?:Link|NavLink|a)\b[^>]*?\b(?:to|href)\s*=\s*\{?\s*[`'\"](/[^`'\"]*)[`'\"]", body):
+                        b.fact("url", nid, re.sub(r"\$\{[^}]*\}", "x", url), verb="links to")
             for tm in re.finditer(r"\.render\(\s*['\"`]([^'\"`]+)['\"`]\s*(?:,\s*\{([^}]*)\})?", body):
                 names = [re.split(r"[:\s]", p.strip())[0] for p in (tm.group(2) or "").split(",") if p.strip()]
                 b.fact("template", nid, tm.group(1), verb="renders", names=[n for n in names if n])
@@ -535,6 +738,8 @@ class JsAnalyzer:
             self.collect_defs(jf)
         for jf in self.files.values():
             self.collect_routes(jf)
+        for jf in self.files.values():
+            self.collect_client_routes(jf)
         # Plain <script>-tag files share one global scope: a name defined once
         # in any browser file can be called from the others.
         counts = {}
@@ -559,4 +764,21 @@ class JsAnalyzer:
                 if full != path:
                     self.b.nodes[nid]["route"] = full
                 self.b.fact("route", nid, full, methods=methods, names=[self.b.nodes[nid]["name"]])
+        # React screens: each becomes a page of its own, and a route the
+        # browser's address can be matched against.
+        for jf in self.files.values():
+            for comp, path, shells in jf.client_routes:
+                node = self.b.nodes[comp]
+                if not node.get("route"):
+                    node.update(route=path, methods=["GET"], client=True)
+                    self.b.fact("route", comp, path, methods=["GET"], client=True)
+                key = "screen:" + path
+                page = self.b.pages.setdefault(key, {
+                    "title": humanize(re.sub(r"(Page|Screen|View|Route)$", "", node["name"]) or node["name"]),
+                    "pieces": [comp], "react": True, "screen": comp, "shells": [], "routes": [comp], "full": False})
+                for s in shells:
+                    if s not in page["shells"]:
+                        page["shells"].append(s)
+                if "React Router" not in self.b.frameworks and not node.get("next"):
+                    self.b.frameworks.add("React Router")
         self.browser_globals = self.global_names
