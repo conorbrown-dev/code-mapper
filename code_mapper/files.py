@@ -14,6 +14,7 @@ Nothing here runs the app's code or reads environment variable values.
 """
 import fnmatch
 import os
+import re
 
 SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "bower_components", "__pycache__",
@@ -33,6 +34,8 @@ SECRET_WORDS = ("secret", "credential", "private_key", "privatekey", "id_rsa", "
 # .NET settings files often hold connection strings and keys (launchSettings.json
 # can set environment variables for the app).
 SETTINGS_FILES = ("appsettings", "launchsettings", "web.config", "app.config", "connectionstrings")
+# Spring Boot and build settings: database passwords, signing keys, repository logins.
+JAVA_SETTINGS = ("gradle.properties", "local.properties", "settings.xml", "keystore.properties")
 SETTINGS_SUFFIXES = (".pubxml", ".pubxml.user", ".user", ".publishsettings", ".azurepubxml")
 
 LANGS = {
@@ -77,6 +80,8 @@ def looks_secret(name):
     if any(w in low for w in SECRET_WORDS) or low.endswith(".env") or ".env." in low:
         return True
     if low.startswith(SETTINGS_FILES) or low.endswith(SETTINGS_SUFFIXES):
+        return True
+    if re.fullmatch(r"(?:application|bootstrap)(?:[-.][\w-]+)?\.(?:properties|ya?ml)", low) or low in JAVA_SETTINGS:
         return True
     return low.endswith(SECRET_SUFFIXES)
 

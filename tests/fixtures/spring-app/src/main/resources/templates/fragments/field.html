@@ -1,0 +1,8 @@
+<html xmlns:th="https://www.thymeleaf.org">
+<body>
+  <div class="field" th:fragment="input (label, name)">
+    <label th:text="${label}">Label</label>
+    <input th:field="*{__${name}__}" />
+  </div>
+</body>
+</html>

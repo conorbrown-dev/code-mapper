@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "code-mapper"
-version = "0.3.0"
+version = "0.4.0"
 description = "A developer mode for any web app: a diagram of how the code fits together, with the real code in every box, and an IDE-style file view."
 readme = "README.md"
 requires-python = ">=3.9"

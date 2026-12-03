@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html xmlns:th="https://www.thymeleaf.org" th:replace="~{fragments/layout :: layout (~{::body})}">
+<body>
+  <h1>Reports</h1>
+  <table id="reports">
+    <tr th:each="r : ${reports}">
+      <td><a th:href="@{/reports/{id}(id=${r.id})}" th:text="${r.title}">W-100</a></td>
+      <td>
+        <form th:action="@{/reports/__${r.id}__/archive}" method="post"><button>Archive</button></form>
+      </td>
+    </tr>
+  </table>
+  <a class="btn" th:href="@{/reports/new}">New report</a>
+</body>
+</html>

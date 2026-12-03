@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html xmlns:th="https://www.thymeleaf.org" th:fragment="layout (template)">
+<head>
+  <title>Thruster reports</title>
+</head>
+<body>
+  <nav class="navbar">
+    <a th:href="@{/}">Home</a>
+    <a th:href="@{/reports}">Reports</a>
+    <a th:href="@{/reports/new}">New report</a>
+  </nav>
+  <main th:replace="${template}"></main>
+  <script th:src="@{/js/app.js}"></script>
+</body>
+</html>

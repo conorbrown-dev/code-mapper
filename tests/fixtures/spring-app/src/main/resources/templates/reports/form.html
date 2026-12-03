@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html xmlns:th="https://www.thymeleaf.org" th:replace="~{fragments/layout :: layout (~{::body})}">
+<body>
+  <h1>New report</h1>
+  <form th:object="${report}" method="post">
+    <div th:replace="~{fragments/field :: input ('Title', 'title')}"></div>
+    <select th:field="*{thruster}">
+      <option th:each="t : ${thrusters}" th:value="${t.id}" th:text="${t.modelName}">Model</option>
+    </select>
+    <button type="submit">Save</button>
+  </form>
+</body>
+</html>

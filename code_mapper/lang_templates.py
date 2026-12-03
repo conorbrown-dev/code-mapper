@@ -461,7 +461,45 @@ SCRIPT_SRC_RE = re.compile(r"<script[^>]*\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
 STATIC_FILENAME_RE = re.compile(r"url_for\(\s*['\"]static['\"]\s*,\s*filename\s*=\s*['\"]([^'\"]+)['\"]")
 
 
+TH_URL_RE = re.compile(r"\bth:(href|action|src|formaction|hx-get|hx-post)\s*=\s*[\"']@\{\s*'?(/(?:__\$\{[^}]*\}__|\{[^}]*\}|[^'{}\s(])*)", re.I)
+TH_REF_RE = re.compile(r"\bth:(replace|insert|include|decorate)\s*=\s*[\"'](?:~\{)?\s*([\w./-]+)\s*(?:::|\}|[\"'])")
+
+
+def th_url(url):
+    """'/owners/__${owner.id}__/edit' or '/owners/{ownerId}/edit' -> '/owners/x/edit'."""
+    url = re.sub(r"__\$\{[^}]*\}__", "x", url)
+    return re.sub(r"\{[^}]*\}", "x", url) or "/"
+
+
+def thymeleaf_facts(b, nid, code):
+    """Thymeleaf: th:href="@{/owners/new}", th:action, th:src, th:replace="~{fragments/layout :: layout}",
+    and a form with method="post" but no action, which posts back to the address it came from."""
+    for tag in re.finditer(r"<(\w+)\b[^>]*>", code):
+        t = tag.group(0)
+        for attr, url in TH_URL_RE.findall(t):
+            attr = attr.lower()
+            if attr == "src":
+                if tag.group(1).lower() == "script":
+                    b.fact("script", nid, url, verb="loads")
+                continue
+            if url.lower().split("?")[0].endswith(STATIC_EXT):
+                continue
+            verb = "submits to" if attr in ("action", "formaction", "hx-post") else (
+                "requests" if attr.startswith("hx") else "links to")
+            b.fact("url", nid, th_url(url).split("?")[0], verb=verb)
+        for kind, name in TH_REF_RE.findall(t):
+            if name.startswith(("this", "::")):
+                continue
+            verb = "extends" if tag.group(1).lower() == "html" or kind == "decorate" else "includes"
+            b.fact("template_ref", nid, name, verb=verb)
+        if tag.group(1).lower() == "form" and re.search(r"method\s*=\s*[\"']post", t, re.I) and \
+                not re.search(r"\b(?:th:)?action\s*=", t, re.I):
+            b.fact("self_post", nid, b.nodes[nid].get("page") or "", verb="submits to")
+
+
 def note_facts(b, nid, code, layer):
+    if "th:" in code:
+        thymeleaf_facts(b, nid, code)
     for tag in re.finditer(r"<form\b[^>]*>", code, re.I):
         t = tag.group(0)
         for ep in URL_FOR_RE.findall(t):

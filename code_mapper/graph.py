@@ -8,18 +8,18 @@ can point at them), then Python, JavaScript and templates, then every fact
 import os
 import re
 
-from . import externals, lang_csharp, lang_js, lang_python, lang_sql, lang_templates
+from . import externals, lang_csharp, lang_java, lang_js, lang_python, lang_sql, lang_templates
 from .model import LAYERS, Builder, humanize, path_matches, route_regex
 
 LANG_NAMES = {"python": "Python", "javascript": "JavaScript", "typescript": "TypeScript", "django": "HTML templates",
-              "xml": "HTML", "sql": "SQL", "csharp": "C#"}
+              "xml": "HTML", "sql": "SQL", "csharp": "C#", "java": "Java"}
 
 
 def build(files, config):
     b = Builder(files, config)
     lang_sql.run(b)
     for rel in sorted(files.files):
-        if rel.endswith((".py", ".cs") + lang_js.JS_EXT):
+        if rel.endswith((".py", ".cs", ".java") + lang_js.JS_EXT):
             text = files.source(rel)
             if text and re.search(r"CREATE\s+(?:TEMP\w*\s+)?TABLE", text, re.I):
                 lang_sql.tables_from_text(b, rel, text)
@@ -29,6 +29,7 @@ def build(files, config):
     js.run()
     lang_templates.run(b)
     lang_csharp.CSharpAnalyzer(b).run()
+    lang_java.JavaAnalyzer(b).run()
     lang_sql.link_refs(b)
     browser_file_nodes(b, js)
     resolve(b, js)
@@ -155,6 +156,17 @@ def resolve(b, js):
                 if len(name) >= 3 and re.search(r"(?<![\w$.])" + re.escape(name) + r"\s*\(", value):
                     b.edge(src, target, "calls")
 
+    # A form with method="post" and no action posts back to the address that showed it.
+    for kind, src, value, extra in b.facts:
+        if kind == "self_post" and value in b.pages:
+            for rid in b.pages[value]["routes"]:
+                route = b.nodes[rid].get("route")
+                if route:
+                    path = re.sub(r"\{[^}]*\}|<[^>]*>|:\w+", "x", route)
+                    for target in match_url(path, "submits to"):
+                        if "POST" in (b.nodes[target].get("methods") or []):
+                            b.edge(src, target, "submits to")
+
     # Which route hands each piece the values it shows?
     for rel, by_route in render_vars.items():
         text = b.files.source(rel) or ""
@@ -164,7 +176,8 @@ def resolve(b, js):
                     names.add(alias)
         for pid in b.pages[rel]["pieces"]:
             code = b.nodes[pid]["code"]
-            jinja = code if rel.endswith(".cshtml") else " ".join(re.findall(r"\{\{.*?\}\}|\{%.*?%\}|<%.*?%>", code, re.S))
+            pat = r"\{\{.*?\}\}|\{%.*?%\}|<%.*?%>" + (r"|[$*]\{.*?\}" if re.search(r"\bth:[\w-]+\s*=", code) else "")    # ${..} is Thymeleaf only
+            jinja = code if rel.endswith(".cshtml") else " ".join(re.findall(pat, code, re.S))
             for rid, names in by_route.items():
                 if any(re.search(r"\b" + re.escape(v) + r"\b", jinja) for v in names):
                     b.edge(pid, rid, "gets its data from")

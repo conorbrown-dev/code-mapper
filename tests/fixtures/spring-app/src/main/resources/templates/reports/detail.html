@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<html xmlns:th="https://www.thymeleaf.org" th:replace="~{fragments/layout :: layout (~{::body})}">
+<body>
+  <h1 th:text="${report.title}">Report</h1>
+  <p class="thruster" th:text="${report.thruster.modelName}">Thruster</p>
+  <a th:href="@{/reports}">Back to the list</a>
+</body>
+</html>

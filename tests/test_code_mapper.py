@@ -463,3 +463,86 @@ class DotNet(unittest.TestCase):
         from code_mapper.server import _tls
         self.assertEqual(_tls(urlsplit("https://localhost:7001")).verify_mode, ssl.CERT_NONE)
         self.assertEqual(_tls(urlsplit("https://example.com")).verify_mode, ssl.CERT_REQUIRED)
+
+
+class Java(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cm = CodeMap(os.path.join(FIXTURES, "spring-app"), config={})
+        cls.g = cls.cm.graph()
+
+        def short(i):
+            return i.split(":")[-1].split("/")[-1]
+        cls.edges = {(short(e["from"]), e["kind"], short(e["to"])) for e in cls.g["edges"]}
+        cls.names = {short(n["id"]) for n in cls.g["nodes"] if n.get("lang") == "java"}
+
+    def test_frameworks(self):
+        for fw in ("Spring Boot", "Spring MVC", "Spring Data", "JPA", "JAX-RS", "Thymeleaf"):
+            self.assertIn(fw, self.g["frameworks"])
+        self.assertIn("Java", self.g["languages"])
+
+    def test_routes(self):
+        routes = {(r["route"], tuple(r["methods"]), r["id"].split(":")[-1]) for r in self.g["routes"]}
+        for want in [("/reports", ("GET",), "ReportController.list"),            # class prefix + bare @GetMapping
+                     ("/reports/new", ("POST",), "ReportController.create"),
+                     ("/reports/{id}/archive", ("POST",), "ReportController.archive"),
+                     ("/api/thrusters/{id}", ("GET",), "ThrusterApi.one"),        # {id:\d+} pattern dropped
+                     ("/api/thrusters/{id}", ("DELETE",), "ThrusterApi.delete"),  # path = "..."
+                     ("/api/stats", ("GET",), "StatsResource.stats")]:            # JAX-RS
+            self.assertIn(want, routes)
+
+    def test_views_and_links(self):
+        for want in [("ReportController.list", "renders", "list.html#frame"),
+                     ("ReportController.detail", "renders", "detail.html#frame"),  # ModelAndView
+                     ("ReportController.newForm", "renders", "form.html#frame"),   # a constant
+                     ("HomeController.home", "redirects to", "ReportController.list"),
+                     ("ReportController.create", "redirects to", "ReportController.detail"),
+                     ("list.html#frame", "extends", "layout.html#frame"),
+                     ("form.html#h1", "includes", "field.html#frame"),
+                     ("form.html#h1", "submits to", "ReportController.create"),    # form posts back to itself
+                     ("list.html#h1", "submits to", "ReportController.archive"),   # @{/reports/__${r.id}__/archive}
+                     ("list.html#h1", "links to", "ReportController.detail"),
+                     ("list.html#h1", "gets its data from", "ReportController.list")]:
+            self.assertIn(want, self.edges)
+
+    def test_calls_tables_and_services(self):
+        for want in [("ReportController.list", "calls", "ReportServiceImpl.all"),   # through the interface
+                     ("ReportServiceImpl.add", "calls", "ReportServiceImpl.normalize"),
+                     ("ReportServiceImpl.add", "writes", "reports"),               # Spring Data save
+                     ("ReportServiceImpl.archive", "writes", "reports"),           # @Modifying @Query
+                     ("ReportServiceImpl.count", "reads", "reports"),              # JdbcTemplate SQL
+                     ("ThrusterApi.delete", "writes", "thruster"),
+                     ("ReportServiceImpl.archive", "calls out to", "web"),         # RestTemplate field
+                     ("ThrusterApplication.main", "connects to", "db"),
+                     ("reports", "points to", "thruster")]:
+            self.assertIn(want, self.edges)
+        tables = {n["id"]: n.get("columns") for n in self.g["nodes"] if n["id"].startswith("table:")}
+        self.assertEqual(tables["table:reports"], ["id", "report_title", "test_date", "archived", "thruster_id"])
+        self.assertEqual(tables["table:thruster"], ["id", "model_name", "rated_thrust"])
+
+    def test_skips_getters_and_tests(self):
+        self.assertIn("Report.label", self.names)
+        self.assertFalse({"Report.getTitle", "Report.setTitle", "BaseEntity.getId"} & self.names)
+        self.assertFalse(any("src/test/" in (n.get("file") or "") for n in self.g["nodes"]))
+        main = next(n for n in self.g["nodes"] if n["id"].endswith("ThrusterApplication.main"))
+        self.assertEqual(main["kind"], "startup")
+        self.assertIn("SpringApplication.run", main["explain"])
+        label = next(n for n in self.g["nodes"] if n["id"].endswith("Report.label"))
+        self.assertIn("short label", label["explain"])
+
+    def test_settings_stay_hidden(self):
+        files = set(self.cm.files.files)
+        self.assertNotIn("src/main/resources/application.properties", files)
+        self.assertNotIn("do-not-show", json.dumps(self.g))
+        env = next(n for n in self.g["nodes"] if n["id"] == "ext:env")
+        self.assertIn("webhooks.deleted", env["code"])
+        self.assertIn("AUDIT_CHANNEL", env["code"])
+        self.assertNotIn("example.com/hook", env["code"])
+        status, _ctype, _body, _h = self.cm.handle("/__codemap/api/file",
+                                                   "path=src/main/resources/application.properties")
+        self.assertEqual(status, 404)
+        from code_mapper.files import looks_secret
+        for name in ("application-prod.yml", "bootstrap.yaml", "gradle.properties"):
+            self.assertTrue(looks_secret(name), name)
+        for name in ("messages.properties", "Application.java"):
+            self.assertFalse(looks_secret(name), name)
